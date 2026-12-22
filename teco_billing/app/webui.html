@@ -34,6 +34,7 @@
   .bars { display:flex; align-items:flex-end; gap:3px; height:130px; position:relative; padding-left:52px; box-sizing:border-box; }
   .bar { flex:1; background:var(--accent); border-radius:3px 3px 0 0; min-width:2px; position:relative; }
   .bar.cost { background:var(--accent2); }
+  @media (max-width:520px) { .bars { gap:1px; } .bar { min-width:0; } }
   .bar.rate { background:var(--good); }
   .bar:hover { filter:brightness(1.3); }
   .gridline { position:absolute; left:52px; right:0; height:1px; background:var(--line); opacity:.55; }
@@ -143,7 +144,7 @@ function bars(el, axisEl, items, valFn, labelFn, cls, tipFn, decimals){
   const nums = items.map(it=>valFn(it)).filter(v=>v!=null && v>0);  // ignore empty/partial periods
   const min = nums.length ? Math.min(...nums) : 0;
   const avg = nums.length ? nums.reduce((a,b)=>a+b,0)/nums.length : 0;
-  const lo = (decimals != null && nums.length) ? min*0.97 : 0;       // zoomed baseline for rate
+  const lo = (cls==='rate' && nums.length) ? min*0.97 : 0;       // zoomed baseline for rate
   const span = Math.max(1e-9, max - lo);
   el._items = items;
   el._tip = tipFn || (it => `<b>${labelFn(it)}</b>: ${fmtN(valFn(it), d)}`);
