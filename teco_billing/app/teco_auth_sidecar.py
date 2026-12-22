@@ -489,7 +489,7 @@ class TecoSession:
 
         bill.total = ibill.parse_charge_total(comps.get("chargedetails", {}))
         if bill.total is None and "chargedetails" in comps:
-            LOG.warning("bill %s: no total found; totals seen=%s", invoice_id,
+            LOG.warning("bill ...%s: no total found; total labels=%s", str(invoice_id)[-4:],
                         ibill.total_labels(comps["chargedetails"])[:8])
 
         daily_key = next((k for k in comps if "meterdatadaily" in k), None)

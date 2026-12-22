@@ -15,6 +15,8 @@ Components used:
 """
 from __future__ import annotations
 
+import re
+
 from datetime import date, datetime
 
 try:
@@ -189,17 +191,20 @@ def parse_charge_total(payload) -> float | None:
 
 
 def total_labels(payload, out=None) -> list:
-    """Diagnostic: every string mentioning a total, with its neighbours."""
+    """Diagnostic for a missing total: only the label texts that mention "total".
+
+    Never the neighbouring fields (amounts, account details), and digits are
+    masked in case a label embeds one.
+    """
     out = [] if out is None else out
     if isinstance(payload, dict):
-        flat = {k: v for k, v in payload.items() if not isinstance(v, (dict, list))}
-        if any("total" in str(v).lower() for v in flat.values()):
-            out.append({k: str(v)[:60] for k, v in flat.items() if v not in (None, "")})
         for v in payload.values():
             total_labels(v, out)
     elif isinstance(payload, list):
         for v in payload:
             total_labels(v, out)
+    elif isinstance(payload, str) and "total" in payload.lower():
+        out.append(re.sub(r"\d", "#", payload[:60]))
     return out
 
 
