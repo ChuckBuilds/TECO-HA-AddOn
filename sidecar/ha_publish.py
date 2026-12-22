@@ -65,6 +65,16 @@ def _as_date(s) -> date | None:
         return None
 
 
+def _volume(bill: dict) -> float | None:
+    """CCF used: `volume` when parsed (handles a meter swap), else the read delta."""
+    if bill.get("volume") is not None:
+        return float(bill["volume"])
+    prev, curr = bill.get("previous_reading"), bill.get("current_reading")
+    if prev is None or curr is None:
+        return None
+    return float(curr) - float(prev)
+
+
 def _rate_for(d: date, bills: list[dict]) -> float | None:
     for b in bills:
         s, e = _as_date(b.get("service_period_start")), _as_date(b.get("service_period_end"))
@@ -110,9 +120,9 @@ def _build_gas_stats(data: dict, tz: ZoneInfo):
     for b in bills:
         start = _as_date(b.get("service_period_start"))
         prev, curr = b.get("previous_reading"), b.get("current_reading")
-        if start is None or prev is None or curr is None:
+        ccf = _volume(b)
+        if start is None or ccf is None:
             continue
-        ccf = float(curr) - float(prev)
         if ccf < 0:          # meter rollover -- skip rather than emit a negative
             continue
         rows.append((start, ccf, b.get("cost")))
@@ -236,7 +246,7 @@ def _sensor_payloads(data: dict) -> list[tuple[str, object, dict]]:
         # TECO reports gas usage in therms; the meter index is CCF.
         therms = glast.get("kwh_used")          # parse_meter_data stores TotalUsed here
         prev, curr = glast.get("previous_reading"), glast.get("current_reading")
-        ccf = (float(curr) - float(prev)) if (prev is not None and curr is not None) else None
+        ccf = _volume(glast)
         gcost = glast.get("cost")
         rate = round(gcost / therms, 5) if (gcost and therms) else None
         out += [

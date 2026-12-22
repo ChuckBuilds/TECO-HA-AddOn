@@ -70,6 +70,8 @@ class BillRecord:
     meter_number: str | None = None
     previous_reading: float | None = None
     current_reading: float | None = None
+    volume: float | None = None          # meter units used, across a meter swap
+    segments: int | None = None          # meter rows on the bill (>1 = split)
 
 
 @dataclass

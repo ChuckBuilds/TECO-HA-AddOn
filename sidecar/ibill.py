@@ -77,6 +77,22 @@ def _date_text(s: str | None) -> date | None:
     return None
 
 
+def _total(values):
+    """Sum, ignoring blanks; None when there is nothing to sum."""
+    present = [v for v in values if v is not None]
+    return round(sum(present), 3) if present else None
+
+
+def _read_delta(row: dict, index: int) -> float | None:
+    """Meter units used on one row. A replacement meter starts from zero."""
+    prev, curr = _num(row.get("PreviousReading")), _num(row.get("CurrentReading"))
+    if prev is None and index > 0:
+        prev = 0.0
+    if prev is None or curr is None or curr < prev:
+        return None
+    return curr - prev
+
+
 # --------------------------------------------------------------------------- #
 # MeterData -> service period / reads / total kWh / cost (for the selected bill)
 # --------------------------------------------------------------------------- #
@@ -86,23 +102,38 @@ def parse_meter_data(payload: dict, invoice_id: str | None = None) -> BillRecord
                     table[0] if table else None)
     if not electric:
         return None
-    kwh = _num(electric.get("TotalUsed"))
-    cost = _num(electric.get("BilledAmount"))
+    # A meter swap mid-period splits one bill into several rows: the old meter's
+    # final read, then the new meter (blank PreviousReading, i.e. starting at 0).
+    # Usage and days are per row; BilledAmount repeats the whole bill on each.
+    rows = [m for m in table if m.get("Service") == electric.get("Service")]
+    start = _date_yyyymmdd(electric.get("DAP_StartDate"))
+    end = _date_yyyymmdd(electric.get("DAP_EndDate"))
+    kwh = _total(_num(m.get("TotalUsed")) for m in rows)
+    amounts = [_num(m.get("BilledAmount")) for m in rows]
+    cost = amounts[0] if len(set(amounts)) == 1 else _total(amounts)
+    days = _int(electric.get("BillingPeriod"))
+    if len(rows) > 1:
+        days = _total(_int(m.get("BillingPeriod")) for m in rows)
+        if days is not None and start and end and days > (end - start).days + 1:
+            days = max(_int(m.get("BillingPeriod")) or 0 for m in rows)
+    volume = _total(_read_delta(m, i) for i, m in enumerate(rows))
     cpk = round(cost / kwh, 5) if (cost is not None and kwh) else None
     return BillRecord(
         bill_date=None,
         amount=cost,
         due_date=None,
         invoice_id=invoice_id,
-        service_period_start=_date_yyyymmdd(electric.get("DAP_StartDate")),
-        service_period_end=_date_yyyymmdd(electric.get("DAP_EndDate")),
-        service_days=_int(electric.get("BillingPeriod")),
+        service_period_start=start,
+        service_period_end=end,
+        service_days=days,
         kwh_used=kwh,
         cost=cost,
         cost_per_kwh=cpk,
         meter_number=str(electric.get("MeterNumber")) if electric.get("MeterNumber") else None,
         previous_reading=_num(electric.get("PreviousReading")),
-        current_reading=_num(electric.get("CurrentReading")),
+        current_reading=_num(rows[-1].get("CurrentReading")),
+        volume=volume,
+        segments=len(rows),
     )
 
 

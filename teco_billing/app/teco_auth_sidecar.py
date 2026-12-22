@@ -176,6 +176,18 @@ def _has_bill_data(detail: dict) -> bool:
     return bool(detail.get("service_period_start")) or detail.get("kwh_used") is not None
 
 
+def _missed_split(detail: dict) -> bool:
+    """A bill archived before split bills were summed: its days don't cover the period."""
+    if detail.get("segments") or not detail.get("service_days"):
+        return False
+    try:
+        span = (date.fromisoformat(str(detail["service_period_end"])[:10])
+                - date.fromisoformat(str(detail["service_period_start"])[:10])).days
+    except (KeyError, ValueError):
+        return False
+    return span - detail["service_days"] > 5
+
+
 class TecoSession:
     def __init__(self) -> None:
         self._pw = None
@@ -527,7 +539,7 @@ class TecoSession:
             if not inid or not caid:
                 continue
             cached = self._cache.get(inid)
-            if cached and not force and _has_bill_data(cached):
+            if cached and not force and _has_bill_data(cached) and not _missed_split(cached):
                 # Migrate entries cached before multi-account support: appearing in
                 # THIS account's BillSelector is proof of ownership, so stamp it
                 # rather than leaving it attributed to whoever is primary today.
