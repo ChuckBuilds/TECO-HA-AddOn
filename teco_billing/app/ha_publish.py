@@ -65,6 +65,16 @@ def _as_date(s) -> date | None:
         return None
 
 
+def _volume(bill: dict) -> float | None:
+    """CCF used: `volume` when parsed (handles a meter swap), else the read delta."""
+    if bill.get("volume") is not None:
+        return float(bill["volume"])
+    prev, curr = bill.get("previous_reading"), bill.get("current_reading")
+    if prev is None or curr is None:
+        return None
+    return float(curr) - float(prev)
+
+
 def _rate_for(d: date, bills: list[dict]) -> float | None:
     for b in bills:
         s, e = _as_date(b.get("service_period_start")), _as_date(b.get("service_period_end"))
@@ -110,9 +120,9 @@ def _build_gas_stats(data: dict, tz: ZoneInfo):
     for b in bills:
         start = _as_date(b.get("service_period_start"))
         prev, curr = b.get("previous_reading"), b.get("current_reading")
-        if start is None or prev is None or curr is None:
+        ccf = _volume(b)
+        if start is None or ccf is None:
             continue
-        ccf = float(curr) - float(prev)
         if ccf < 0:          # meter rollover -- skip rather than emit a negative
             continue
         rows.append((start, ccf, b.get("cost")))
@@ -222,7 +232,7 @@ def _sensor_payloads(data: dict) -> list[tuple[str, object, dict]]:
         s("sensor.teco_service_days", last.get("service_days"),
           unit_of_measurement="d", friendly_name="TECO Service Period Days",
           icon="mdi:calendar-range"),
-        s("sensor.teco_account_status", acct.get("status") or "unknown",
+        s("sensor.teco_account_status", acct.get("status") or None,
           friendly_name="TECO Account Status", icon="mdi:account-check"),
         s("sensor.teco_last_updated", data.get("fetched_at"),
           device_class="timestamp", friendly_name="TECO Last Updated"),
@@ -236,7 +246,7 @@ def _sensor_payloads(data: dict) -> list[tuple[str, object, dict]]:
         # TECO reports gas usage in therms; the meter index is CCF.
         therms = glast.get("kwh_used")          # parse_meter_data stores TotalUsed here
         prev, curr = glast.get("previous_reading"), glast.get("current_reading")
-        ccf = (float(curr) - float(prev)) if (prev is not None and curr is not None) else None
+        ccf = _volume(glast)
         gcost = glast.get("cost")
         rate = round(gcost / therms, 5) if (gcost and therms) else None
         out += [
@@ -281,10 +291,12 @@ def _sensor_payloads(data: dict) -> list[tuple[str, object, dict]]:
         "prime_time_plus": ("Prime Time Plus", "mdi:clock-star-four-points"),
         "power_updates": ("Power Updates", "mdi:transmission-tower"),
     }
+    # A status TECO did not answer creates no entity: a permanently
+    # "unavailable" one raises alerts.
     for key, (name, icon) in flag_meta.items():
         val = flags.get(key)
         out.append(s(f"binary_sensor.teco_{key}",
-                     "on" if val else "off" if val is not None else "unavailable",
+                     None if val is None else "on" if val else "off",
                      friendly_name=f"TECO {name}", icon=icon))
     # drop entities whose state is None (don't publish empty)
     return [(eid, ("" if st is None else st), at) for eid, st, at in out if st is not None]
@@ -292,7 +304,19 @@ def _sensor_payloads(data: dict) -> list[tuple[str, object, dict]]:
 
 async def _update_sensors(session, data, log, quiet=False):
     n = 0
-    for eid, state, attrs in _sensor_payloads(data):
+    payloads = _sensor_payloads(data)
+    # Drop states left over from a version that published them empty.
+    published = {eid for eid, _, _ in payloads}
+    for eid in ["sensor.teco_account_status"] + [f"binary_sensor.teco_{k}" for k in (
+            "paperless", "autopay", "budget_billing", "sun_select", "energy_planner",
+            "prime_time_plus", "power_updates")]:
+        if eid not in published:
+            try:
+                async with session.delete(f"{CORE_REST}/states/{eid}", headers=_headers()):
+                    pass
+            except Exception as e:  # noqa: BLE001
+                log.warning("remove %s failed: %s", eid, e)
+    for eid, state, attrs in payloads:
         try:
             async with session.post(f"{CORE_REST}/states/{eid}",
                                     headers=_headers(),

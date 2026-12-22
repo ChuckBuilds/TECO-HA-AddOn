@@ -171,6 +171,33 @@ def _save_cache(cache: dict) -> None:
     os.replace(tmp, CACHE_FILE)
 
 
+def _has_bill_data(detail: dict) -> bool:
+    """False for the placeholder left when a bill's components never loaded."""
+    return bool(detail.get("service_period_start")) or detail.get("kwh_used") is not None
+
+
+def _keep_known(detail: dict, old: dict | None) -> None:
+    """A refetch can load only part of a bill; never blank what is archived."""
+    old = old or {}
+    if len(old.get("daily_usage") or []) > len(detail.get("daily_usage") or []):
+        detail["daily_usage"] = old["daily_usage"]
+    for key, value in old.items():
+        if key != "daily_usage" and detail.get(key) is None and value is not None:
+            detail[key] = value
+
+
+def _missed_split(detail: dict) -> bool:
+    """A bill archived before split bills were summed: its days don't cover the period."""
+    if detail.get("segments") or not detail.get("service_days"):
+        return False
+    try:
+        span = (date.fromisoformat(str(detail["service_period_end"])[:10])
+                - date.fromisoformat(str(detail["service_period_start"])[:10])).days
+    except (KeyError, ValueError):
+        return False
+    return span - detail["service_days"] > 1
+
+
 class TecoSession:
     def __init__(self) -> None:
         self._pw = None
@@ -403,10 +430,13 @@ class TecoSession:
         return collected
 
     def _latest_daily_date(self) -> date | None:
-        """Most recent day we already have across all cached bills + recent_daily."""
+        """Most recent day covered by a cached bill.
+
+        _recent_daily is deliberately not counted: it is replaced on every poll, so
+        counting it made the next fetch start after it and drop those days.
+        """
         latest = None
         seqs = [d for det in self._cache.values() for d in det.get("daily_usage", [])]
-        seqs += self._recent_daily
         for d in seqs:
             ds = d.get("date")
             if not ds:
@@ -471,6 +501,9 @@ class TecoSession:
         account = parsers.parse_account_info(html)
         current_bill = parsers.parse_current_bill(html)
         caid = account.contract_account_id
+        if not caid and self._accounts:
+            # _assemble_from_cache(None) would return every account's bills.
+            raise RuntimeError("no contract account id on the dashboard; not merging accounts")
         is_primary = (caid == self._primary_account)
 
         flags: dict[str, bool | None] = {}
@@ -479,7 +512,7 @@ class TecoSession:
                 raw = await self._page.evaluate(
                     """async (p) => { const r = await fetch(p,{method:'POST',credentials:'include',
                        headers:{'X-Requested-With':'XMLHttpRequest','Content-Type':'application/json'},body:'{}'});
-                       const t = await r.text(); try { return JSON.parse(t);} catch(e){return t;} }""", path)
+                       if(!r.ok) return null; const t = await r.text(); try { return JSON.parse(t);} catch(e){return t;} }""", path)
                 flags[name] = _coerce_flag(raw)
             except Exception:
                 flags[name] = None
@@ -519,7 +552,7 @@ class TecoSession:
             if not inid or not caid:
                 continue
             cached = self._cache.get(inid)
-            if cached and not force:
+            if cached and not force and _has_bill_data(cached) and not _missed_split(cached):
                 # Migrate entries cached before multi-account support: appearing in
                 # THIS account's BillSelector is proof of ownership, so stamp it
                 # rather than leaving it attributed to whoever is primary today.
@@ -547,6 +580,10 @@ class TecoSession:
             detail["label"] = b.get("label")
             detail["account_id"] = caid
             detail["service"] = service
+            if not _has_bill_data(detail):
+                LOG.warning("bill %s came back empty; not archiving it, will retry", inid)
+                continue
+            _keep_known(detail, cached)
             self._cache[inid] = detail
             _save_cache(self._cache)
 
@@ -709,17 +746,30 @@ class TecoSession:
         """Force re-fetch a single bill and update the cache."""
         async with self._lock:
             await self._ensure_session()
+            prev = self._cache.get(invoice_id, {})
+            owner = prev.get("account_id") or self._primary_account
             await self._page.goto(LOGIN_URL, wait_until="networkidle", timeout=60000)
-            await self._select_account()
+            # The bill must be read from the account that owns it. Selecting the
+            # primary (electric) account for a gas bill overwrote it with bad data.
+            if owner and await self._list_accounts():
+                if not await self._select_by_id(owner):
+                    raise RuntimeError("could not switch to the account that owns this bill")
+                await self._page.goto(LOGIN_URL, wait_until="networkidle", timeout=60000)
+            else:
+                await self._select_account()
             html = await self._page.content()
             caid = parsers.parse_account_info(html).contract_account_id
             if not caid:
                 raise RuntimeError("could not determine contract account id")
             detail = await self._bill_detail(caid, invoice_id)
-            # keep label/bill_date if we already had them
-            prev = self._cache.get(invoice_id, {})
-            detail.setdefault("label", prev.get("label"))
-            detail.setdefault("bill_date", prev.get("bill_date"))
+            if not _has_bill_data(detail):
+                raise RuntimeError("TECO returned no data for this bill; kept the archived copy")
+            # keep what only the bill list or an earlier poll knows
+            for key in ("label", "bill_date", "account_id", "service"):
+                if prev.get(key) is not None:
+                    detail[key] = prev[key]
+            detail.setdefault("account_id", caid)
+            _keep_known(detail, prev)
             self._cache[invoice_id] = detail
             _save_cache(self._cache)
             return detail
