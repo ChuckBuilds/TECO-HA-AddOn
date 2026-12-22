@@ -168,6 +168,41 @@ def parse_charge_details_service_period(payload: dict) -> tuple[date | None, dat
     return start, end
 
 
+def parse_charge_total(payload) -> float | None:
+    """The bill's "Total Current Month's Charges", taxes and fees included."""
+    if isinstance(payload, dict):
+        label = str(payload.get("Lable") or payload.get("Label") or "")
+        if "total current month" in label.lower():
+            amount = _num(payload.get("Value"))
+            if amount is not None:
+                return amount
+        children = payload.values()
+    elif isinstance(payload, list):
+        children = payload
+    else:
+        return None
+    for child in children:
+        found = parse_charge_total(child)
+        if found is not None:
+            return found
+    return None
+
+
+def total_labels(payload, out=None) -> list:
+    """Diagnostic: every string mentioning a total, with its neighbours."""
+    out = [] if out is None else out
+    if isinstance(payload, dict):
+        flat = {k: v for k, v in payload.items() if not isinstance(v, (dict, list))}
+        if any("total" in str(v).lower() for v in flat.values()):
+            out.append({k: str(v)[:60] for k, v in flat.items() if v not in (None, "")})
+        for v in payload.values():
+            total_labels(v, out)
+    elif isinstance(payload, list):
+        for v in payload:
+            total_labels(v, out)
+    return out
+
+
 # --------------------------------------------------------------------------- #
 # BillSelector -> [{label, invoice_id}]
 # --------------------------------------------------------------------------- #

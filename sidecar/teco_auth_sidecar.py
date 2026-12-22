@@ -209,6 +209,7 @@ class TecoSession:
         self._login_paused_until = 0.0
         self._lock = asyncio.Lock()
         self._cache = _load_cache()  # invoice_id -> parsed bill dict
+        self._no_total: set = set()  # bills whose total could not be read this run
         self._last_data: dict | None = None  # last full payload (for sensor heartbeat)
         self._ibill_auth: dict = {}          # session headers for the ibill meter API
         self._daily_url: str | None = None   # meterDataDailyUsage endpoint URL
@@ -486,6 +487,11 @@ class TecoSession:
             bill.service_period_start = bill.service_period_start or s
             bill.service_period_end = bill.service_period_end or e
 
+        bill.total = ibill.parse_charge_total(comps.get("chargedetails", {}))
+        if bill.total is None and "chargedetails" in comps:
+            LOG.warning("bill %s: no total found; totals seen=%s", invoice_id,
+                        ibill.total_labels(comps["chargedetails"])[:8])
+
         daily_key = next((k for k in comps if "meterdatadaily" in k), None)
         daily = ibill.parse_daily_usage(comps[daily_key]) if daily_key else []
 
@@ -547,6 +553,7 @@ class TecoSession:
         # keeps growing and retains data even after TECO drops it from BillSelector.
         wanted = bills_list[:BACKFILL_BILLS] if bills_list else []
         migrated = 0
+        misses = 0   # give up for this poll after three unreadable totals in a row
         for b in wanted:
             inid = b.get("invoice_id")
             if not inid or not caid:
@@ -560,6 +567,18 @@ class TecoSession:
                     cached["account_id"] = caid
                     cached["service"] = service
                     migrated += 1
+                # Bills saved before totals were read: add only the total, so the
+                # saved daily readings are never replaced by a shorter set.
+                if misses < 3 and cached.get("total") is None and inid not in self._no_total:
+                    LOG.info("reading total for bill %s", inid)
+                    fresh = await self._bill_detail(caid, inid)
+                    if fresh.get("total") is None:
+                        misses += 1
+                        self._no_total.add(inid)
+                    else:
+                        misses = 0
+                        cached["total"] = fresh["total"]
+                        _save_cache(self._cache)
                 # A gas bill has no daily readings at all, so the "incomplete daily"
                 # re-fetch below would loop on it forever -- only apply it to accounts
                 # that actually publish daily data.
@@ -940,7 +959,7 @@ try:
                 "bills": [{k: b.get(k) for k in
                            ("account_id", "invoice_id", "label", "bill_date",
                             "service_period_start", "service_period_end",
-                            "service_days", "kwh_used", "cost")}
+                            "service_days", "kwh_used", "cost", "total")}
                           for b in details]}
 
     @app.post("/reassemble")
@@ -963,7 +982,7 @@ try:
             w = csv.writer(buf)
             cols = ("account_id", "invoice_id", "label", "bill_date",
                     "service_period_start", "service_period_end", "service_days",
-                    "kwh_used", "cost", "previous_reading", "current_reading",
+                    "kwh_used", "cost", "total", "previous_reading", "current_reading",
                     "meter_number")
             w.writerow(cols)
             for b in data["bills"]:

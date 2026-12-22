@@ -251,6 +251,8 @@ function render(){
      (DATA.fetched_at? ` · refreshed ${new Date(DATA.fetched_at).toLocaleString()}`:"");
 
   // KPI cards from the most recent bill + averages
+  // Show what was charged (taxes and fees) wherever the total is known.
+  bills.forEach(b=>{ if(b.total!=null){ b.cost=b.total; if(b.kwh_used) b.cost_per_kwh=b.total/b.kwh_used; } });
   const byEnd = bills.slice().sort((a,b)=>(a.service_period_end||"").localeCompare(b.service_period_end||""));
   const last = byEnd[byEnd.length-1] || {};
   const totKwh = bills.reduce((s,b)=>s+(b.kwh_used||0),0);

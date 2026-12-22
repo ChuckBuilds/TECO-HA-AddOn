@@ -65,6 +65,11 @@ def _as_date(s) -> date | None:
         return None
 
 
+def _paid(bill: dict) -> float | None:
+    """Taxes and fees included when the total was read, else the service charge."""
+    return bill.get("total") if bill.get("total") is not None else bill.get("cost")
+
+
 def _volume(bill: dict) -> float | None:
     """CCF used: `volume` when parsed (handles a meter swap), else the read delta."""
     if bill.get("volume") is not None:
@@ -78,8 +83,8 @@ def _volume(bill: dict) -> float | None:
 def _rate_for(d: date, bills: list[dict]) -> float | None:
     for b in bills:
         s, e = _as_date(b.get("service_period_start")), _as_date(b.get("service_period_end"))
-        if s and e and s <= d <= e and b.get("cost") and b.get("kwh_used"):
-            return b["cost"] / b["kwh_used"]
+        if s and e and s <= d <= e and _paid(b) and b.get("kwh_used"):
+            return _paid(b) / b["kwh_used"]
     return None
 
 
@@ -125,7 +130,7 @@ def _build_gas_stats(data: dict, tz: ZoneInfo):
             continue
         if ccf < 0:          # meter rollover -- skip rather than emit a negative
             continue
-        rows.append((start, ccf, b.get("cost")))
+        rows.append((start, ccf, _paid(b)))
     rows.sort(key=lambda r: r[0])
 
     usage, cost = [], []
@@ -210,7 +215,7 @@ def _sensor_payloads(data: dict) -> list[tuple[str, object, dict]]:
         s("sensor.teco_due_date", cb.get("due_date"),
           device_class="date", friendly_name="TECO Payment Due Date",
           icon="mdi:calendar-clock"),
-        s("sensor.teco_last_bill_cost", last.get("cost"),
+        s("sensor.teco_last_bill_cost", _paid(last),
           unit_of_measurement="USD", device_class="monetary",
           friendly_name="TECO Last Bill Cost", icon="mdi:receipt-text",
           service_period_start=last.get("service_period_start"),
@@ -220,7 +225,8 @@ def _sensor_payloads(data: dict) -> list[tuple[str, object, dict]]:
         s("sensor.teco_last_bill_usage", last.get("kwh_used"),
           unit_of_measurement="kWh", device_class="energy",
           state_class="total", friendly_name="TECO Last Bill Usage"),
-        s("sensor.teco_last_bill_rate", last.get("cost_per_kwh"),
+        s("sensor.teco_last_bill_rate",
+          round(_paid(last) / last["kwh_used"], 5) if _paid(last) and last.get("kwh_used") else None,
           unit_of_measurement="USD/kWh", friendly_name="TECO Last Bill $/kWh",
           icon="mdi:cash-multiple"),
         s("sensor.teco_service_period_start", last.get("service_period_start"),
@@ -247,7 +253,7 @@ def _sensor_payloads(data: dict) -> list[tuple[str, object, dict]]:
         therms = glast.get("kwh_used")          # parse_meter_data stores TotalUsed here
         prev, curr = glast.get("previous_reading"), glast.get("current_reading")
         ccf = _volume(glast)
-        gcost = glast.get("cost")
+        gcost = _paid(glast)
         rate = round(gcost / therms, 5) if (gcost and therms) else None
         out += [
             s("sensor.teco_gas_amount_due", gcb.get("total_amount_due"),
