@@ -232,7 +232,7 @@ def _sensor_payloads(data: dict) -> list[tuple[str, object, dict]]:
         s("sensor.teco_service_days", last.get("service_days"),
           unit_of_measurement="d", friendly_name="TECO Service Period Days",
           icon="mdi:calendar-range"),
-        s("sensor.teco_account_status", acct.get("status") or "unknown",
+        s("sensor.teco_account_status", acct.get("status") or None,
           friendly_name="TECO Account Status", icon="mdi:account-check"),
         s("sensor.teco_last_updated", data.get("fetched_at"),
           device_class="timestamp", friendly_name="TECO Last Updated"),
@@ -291,10 +291,12 @@ def _sensor_payloads(data: dict) -> list[tuple[str, object, dict]]:
         "prime_time_plus": ("Prime Time Plus", "mdi:clock-star-four-points"),
         "power_updates": ("Power Updates", "mdi:transmission-tower"),
     }
+    # A status TECO did not answer creates no entity: a permanently
+    # "unavailable" one raises alerts.
     for key, (name, icon) in flag_meta.items():
         val = flags.get(key)
         out.append(s(f"binary_sensor.teco_{key}",
-                     "on" if val else "off" if val is not None else "unavailable",
+                     None if val is None else "on" if val else "off",
                      friendly_name=f"TECO {name}", icon=icon))
     # drop entities whose state is None (don't publish empty)
     return [(eid, ("" if st is None else st), at) for eid, st, at in out if st is not None]
@@ -302,7 +304,19 @@ def _sensor_payloads(data: dict) -> list[tuple[str, object, dict]]:
 
 async def _update_sensors(session, data, log, quiet=False):
     n = 0
-    for eid, state, attrs in _sensor_payloads(data):
+    payloads = _sensor_payloads(data)
+    # Drop states left over from a version that published them empty.
+    published = {eid for eid, _, _ in payloads}
+    for eid in ["sensor.teco_account_status"] + [f"binary_sensor.teco_{k}" for k in (
+            "paperless", "autopay", "budget_billing", "sun_select", "energy_planner",
+            "prime_time_plus", "power_updates")]:
+        if eid not in published:
+            try:
+                async with session.delete(f"{CORE_REST}/states/{eid}", headers=_headers()):
+                    pass
+            except Exception as e:  # noqa: BLE001
+                log.warning("remove %s failed: %s", eid, e)
+    for eid, state, attrs in payloads:
         try:
             async with session.post(f"{CORE_REST}/states/{eid}",
                                     headers=_headers(),

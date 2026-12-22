@@ -176,6 +176,16 @@ def _has_bill_data(detail: dict) -> bool:
     return bool(detail.get("service_period_start")) or detail.get("kwh_used") is not None
 
 
+def _keep_known(detail: dict, old: dict | None) -> None:
+    """A refetch can load only part of a bill; never blank what is archived."""
+    old = old or {}
+    if len(old.get("daily_usage") or []) > len(detail.get("daily_usage") or []):
+        detail["daily_usage"] = old["daily_usage"]
+    for key, value in old.items():
+        if key != "daily_usage" and detail.get(key) is None and value is not None:
+            detail[key] = value
+
+
 def _missed_split(detail: dict) -> bool:
     """A bill archived before split bills were summed: its days don't cover the period."""
     if detail.get("segments") or not detail.get("service_days"):
@@ -185,7 +195,7 @@ def _missed_split(detail: dict) -> bool:
                 - date.fromisoformat(str(detail["service_period_start"])[:10])).days
     except (KeyError, ValueError):
         return False
-    return span - detail["service_days"] > 5
+    return span - detail["service_days"] > 1
 
 
 class TecoSession:
@@ -491,6 +501,9 @@ class TecoSession:
         account = parsers.parse_account_info(html)
         current_bill = parsers.parse_current_bill(html)
         caid = account.contract_account_id
+        if not caid and self._accounts:
+            # _assemble_from_cache(None) would return every account's bills.
+            raise RuntimeError("no contract account id on the dashboard; not merging accounts")
         is_primary = (caid == self._primary_account)
 
         flags: dict[str, bool | None] = {}
@@ -499,7 +512,7 @@ class TecoSession:
                 raw = await self._page.evaluate(
                     """async (p) => { const r = await fetch(p,{method:'POST',credentials:'include',
                        headers:{'X-Requested-With':'XMLHttpRequest','Content-Type':'application/json'},body:'{}'});
-                       const t = await r.text(); try { return JSON.parse(t);} catch(e){return t;} }""", path)
+                       if(!r.ok) return null; const t = await r.text(); try { return JSON.parse(t);} catch(e){return t;} }""", path)
                 flags[name] = _coerce_flag(raw)
             except Exception:
                 flags[name] = None
@@ -570,6 +583,7 @@ class TecoSession:
             if not _has_bill_data(detail):
                 LOG.warning("bill %s came back empty; not archiving it, will retry", inid)
                 continue
+            _keep_known(detail, cached)
             self._cache[inid] = detail
             _save_cache(self._cache)
 
@@ -755,6 +769,7 @@ class TecoSession:
                 if prev.get(key) is not None:
                     detail[key] = prev[key]
             detail.setdefault("account_id", caid)
+            _keep_known(detail, prev)
             self._cache[invoice_id] = detail
             _save_cache(self._cache)
             return detail

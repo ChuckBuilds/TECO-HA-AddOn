@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "sidecar"))
@@ -45,6 +46,14 @@ def test_single_row_unchanged():
     bill = ibill.parse_meter_data({"MeterTabel": [
         row("Electric", "29 Days", "100", "200", "100 kWh", "20.00")]})
     assert (bill.kwh_used, bill.cost, bill.service_days, bill.volume) == (100, 20, 29, 100)
+
+
+def test_late_swap_is_refetched_and_normal_bill_is_not():
+    os.environ.setdefault("CACHE_DIR", tempfile.mkdtemp(prefix="teco-splittest-"))
+    import teco_auth_sidecar as T
+    period = {"service_period_start": "2026-03-10", "service_period_end": "2026-04-08"}
+    assert T._missed_split(dict(period, service_days=27))       # 3-day second row lost
+    assert not T._missed_split(dict(period, service_days=30))
 
 
 if __name__ == "__main__":

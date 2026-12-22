@@ -94,6 +94,40 @@ def test_reassemble_keeps_archive_when_teco_returns_nothing():
     assert s._cache["1"] == good
 
 
+def test_partial_refetch_keeps_archived_fields():
+    s, _ = session({"account_id": "ELEC", "kwh_used": 5, "cost": 1.5, "service_days": 30,
+                    "daily_usage": [{"date": "2026-01-01"}, {"date": "2026-01-02"}]})
+
+    async def partial(caid, invoice_id):
+        return {"service_period_start": "2026-01-01", "kwh_used": None, "cost": None,
+                "service_days": None, "daily_usage": []}
+
+    s._bill_detail = partial
+    out = asyncio.run(s.reassemble_bill("1"))
+    assert (out["kwh_used"], out["cost"], out["service_days"]) == (5, 1.5, 30), out
+    assert len(out["daily_usage"]) == 2, out
+
+
+def test_unanswered_status_publishes_no_entity():
+    ids = [e for e, _, _ in T.ha_publish._sensor_payloads(
+        {"flags": {"autopay": None, "paperless": False}, "account": {}, "bills": []})]
+    assert "binary_sensor.teco_autopay" not in ids, ids
+    assert "sensor.teco_account_status" not in ids, ids
+    assert "binary_sensor.teco_paperless" in ids, ids
+
+
+def test_missing_account_id_does_not_merge_accounts():
+    s, _ = session({"account_id": "GAS"})
+    s._accounts = [{"id": "ELEC"}, {"id": "GAS"}]
+    s._page.account = ""
+    try:
+        asyncio.run(s._fetch_current_account())
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("expected a failure")
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
