@@ -53,6 +53,12 @@ jobs:
         run: python tests/test_auth.py
       - name: A rejected login must back off, not retry every poll
         run: python tests/test_login_backoff.py
+      - name: Daily window and bill archive regressions
+        run: python tests/test_bill_cache.py
+      - name: Split bills (meter swap) are summed
+        run: python tests/test_split_bill.py
+      - name: Bill total tests
+        run: python tests/test_bill_totals.py
 
   vendored:
     name: sidecar/ and add-on app/ in sync
