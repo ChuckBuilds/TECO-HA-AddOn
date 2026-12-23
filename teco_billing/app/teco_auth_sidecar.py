@@ -99,7 +99,7 @@ SELECTION_ROW = 'tr[data-pdsa-action="selection"]'
 # Home Assistant proxies ingress from the Supervisor's internal network. Only a
 # request that genuinely arrives from there may skip the token -- the header alone
 # proves nothing, since any client can send any header.
-SUPERVISOR_NET = ipaddress.ip_network("172.30.32.0/23")
+SUPERVISOR_NET = ipaddress.ip_network("172.30.32.2/32")  # the ingress proxy only
 
 IBILL_HOST = "miportal.tecoenergy.com"
 IBILL_PATH = "/api/ibill"
@@ -561,7 +561,10 @@ class TecoSession:
                 latest = self._latest_daily_date()
                 since = (latest + timedelta(days=1)) if latest \
                     else (datetime.now().date() - timedelta(days=45))
-                self._recent_daily = await self._fetch_recent_daily(self._meter_dln, since)
+                fresh = await self._fetch_recent_daily(self._meter_dln, since)
+                # a failed fetch keeps the days no bill covers yet
+                self._recent_daily = fresh or [d for d in self._recent_daily
+                                              if str(d.get("date") if isinstance(d, dict) else d.date)[:10] >= since.isoformat()]
                 if self._recent_daily:
                     LOG.info("recent daily: +%d day(s) from %s", len(self._recent_daily), since)
             except Exception:  # noqa: BLE001

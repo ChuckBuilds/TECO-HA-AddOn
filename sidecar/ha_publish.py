@@ -107,7 +107,10 @@ def _build_gas_stats(data: dict, tz: ZoneInfo):
     gas = data.get("gas") or {}
     bills = gas.get("bills") or []
     rows = []
-    for b in bills:
+    # a reissued bill (new invoice, same period) replaces the old one
+    newest = {b.get("service_period_start"): b
+              for b in sorted(bills, key=lambda b: str(b.get("bill_date") or ""))}
+    for b in newest.values():
         start = _as_date(b.get("service_period_start"))
         prev, curr = b.get("previous_reading"), b.get("current_reading")
         if start is None or prev is None or curr is None:
@@ -131,12 +134,10 @@ def _build_gas_stats(data: dict, tz: ZoneInfo):
 
 
 async def _ha_timezone(session: aiohttp.ClientSession) -> ZoneInfo:
-    try:
-        async with session.get(f"{CORE_REST}/config", headers=_headers()) as r:
-            tz = (await r.json()).get("time_zone", "UTC")
-            return ZoneInfo(tz)
-    except Exception:
-        return ZoneInfo("UTC")
+    # No UTC fallback: it would import a second, offset set of points.
+    async with session.get(f"{CORE_REST}/config", headers=_headers()) as r:
+        r.raise_for_status()
+        return ZoneInfo((await r.json())["time_zone"])
 
 
 async def _import_statistics(session, data, tz, log):
@@ -171,6 +172,8 @@ async def _import_statistics(session, data, tz, log):
             return
         mid = 1
         for metadata, stats in jobs:
+            unit = metadata["unit_of_measurement"]
+            metadata.update(mean_type=0, unit_class={"kWh": "energy", GAS_UNIT: "volume"}.get(unit))
             await ws.send_json({"id": mid, "type": "recorder/import_statistics",
                                 "metadata": metadata, "stats": stats})
             resp = await ws.receive_json()
