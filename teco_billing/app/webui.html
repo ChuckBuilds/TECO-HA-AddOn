@@ -170,7 +170,7 @@ function bars(el, axisEl, items, valFn, labelFn, cls, tipFn, decimals){
       `<span>${labelFn(items[0])}</span>` +
       `<span>min ${fmtN(min,d)} · avg ${fmtN(avg,d)} · max ${fmtN(max,d)}</span>` +
       `<span>${labelFn(items[items.length-1])}</span>`;
-  }
+  } else axisEl.innerHTML = "";
 }
 
 // rich tooltips
@@ -298,7 +298,8 @@ function renderTable(bills){
   document.querySelectorAll(".re").forEach(btn=>btn.onclick=async()=>{
     const id=btn.dataset.id; if(!id) return;
     btn.textContent="…";
-    try{ await fetch("reassemble?invoice_id="+encodeURIComponent(id),{method:"POST"});
+    try{ const r=await fetch("reassemble?invoice_id="+encodeURIComponent(id),{method:"POST"});
+         if(!r.ok) throw new Error("HTTP "+r.status);
          await load("export","Reloading archive…"); }
     catch(e){ btn.textContent="!"; }
   });
@@ -308,7 +309,14 @@ document.querySelectorAll("#billsTbl th[data-k]").forEach(th=>th.onclick=()=>{
   const k=th.dataset.k; sortDir = (sortKey===k? -sortDir : -1); sortKey=k; render();
 });
 $("#reload").onclick=()=>load("export","Reloading archive…");
-$("#refresh").onclick=()=>load("data","Refreshing from TECO (first run can take a few minutes)…");
+// /data only triggers the fetch; its JSON is shaped unlike /export, so never draw it
+$("#refresh").onclick=async()=>{
+  const btn=$("#refresh"); btn.disabled=true; btn.textContent="Refreshing…";
+  try{ const r=await fetch("data"); if(!r.ok) throw new Error("HTTP "+r.status);
+       await load("export","Reloading archive…"); btn.textContent="Refresh from TECO"; }
+  catch(e){ btn.textContent="Refresh Failed"; }
+  btn.disabled=false;
+};
 load("export","Loading archive…");
 </script>
 </body>
