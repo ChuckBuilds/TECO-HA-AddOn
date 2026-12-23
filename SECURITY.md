@@ -35,7 +35,7 @@ knowing what that means:
   LAN — **set `auth_token` when you do**. The add-on logs a warning at startup if
   no token is set.
 - Requests skip the token only when they genuinely arrive from the Supervisor
-  network (`172.30.32.0/23`). The `X-Ingress-Path` header alone is not accepted as
+  proxy (`172.30.32.2`). The `X-Ingress-Path` header alone is not accepted as
   proof of ingress — headers are attacker-controlled. See `tests/test_auth.py`,
   which is run by CI to keep that from regressing.
 

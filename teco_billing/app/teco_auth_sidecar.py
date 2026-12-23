@@ -99,7 +99,7 @@ SELECTION_ROW = 'tr[data-pdsa-action="selection"]'
 # Home Assistant proxies ingress from the Supervisor's internal network. Only a
 # request that genuinely arrives from there may skip the token -- the header alone
 # proves nothing, since any client can send any header.
-SUPERVISOR_NET = ipaddress.ip_network("172.30.32.0/23")
+SUPERVISOR_NET = ipaddress.ip_network("172.30.32.2/32")  # the ingress proxy only
 
 IBILL_HOST = "miportal.tecoenergy.com"
 IBILL_PATH = "/api/ibill"
